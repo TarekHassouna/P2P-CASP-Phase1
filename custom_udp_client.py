@@ -109,7 +109,8 @@ class CASPUDPPeer:
         self.last_heartbeat = 0.0
         self.last_gossip = 0.0
         self.heartbeat_interval = 0.5
-        self.gossip_interval = 0.35
+        self.gossip_interval = 0.2
+        self.bitmap_stride = max(1, min(8, num_chunks // 8))
 
         # Optional outbound delay queue for asymmetric delay experiments on Windows
         self.delayed_sends: deque[tuple[float, bytes, tuple[str, int], int, int, int, int]] = deque()
@@ -308,7 +309,10 @@ class CASPUDPPeer:
                 else:
                     self.chunks_from_peers += 1
 
-                if len(self.chunks) % 8 == 0 or len(self.chunks) == self.num_chunks:
+                if (
+                    len(self.chunks) % self.bitmap_stride == 0
+                    or len(self.chunks) == self.num_chunks
+                ):
                     self._broadcast_bitmap(now)
 
         elif mtype == MSG_MAP_COMPLETE and src_pid == SERVER_ID and pkt["chunk_id"] == 1:

@@ -19,6 +19,7 @@ import os
 import random
 import socket
 import time
+from collections import deque
 
 from packet_utils import (
     DEFAULT_CHUNK_DATA_SIZE,
@@ -75,6 +76,9 @@ class CASPUDPServer:
         # Outbound pacing throttle (e.g., 50 kbps = 6250 bytes/sec)
         self.bytes_per_sec = (rate_kbps * 1000.0) / 8.0 if rate_kbps > 0 else 0.0
         self.next_send_allowed = 0.0
+        self.send_queue: deque[tuple[tuple[str, int], int]] = deque()
+        self.send_queue_keys: set[tuple[tuple[str, int], int]] = set()
+        self.max_queue_size = 64
 
         # Metrics
         self.chunks_served = 0
@@ -87,7 +91,8 @@ class CASPUDPServer:
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.sock.bind(self.address)
-        self.sock.settimeout(0.05)
+        self.address = self.sock.getsockname()
+        self.sock.settimeout(0.01)
 
     def _next_seq(self) -> int:
         self.seq = (self.seq + 1) % 65536
@@ -113,6 +118,27 @@ class CASPUDPServer:
             "SEND", msg_type, seq_num, SERVER_ID, chunk_id, len(payload), addr
         )
         return len(raw)
+
+    def _drain_send_queue(self) -> None:
+        """Pace queued CHUNK_DATA responses strictly at <= rate_kbps."""
+        while self.send_queue:
+            now = time.monotonic()
+            if self.bytes_per_sec > 0 and now < self.next_send_allowed:
+                break
+            client_addr, cid = self.send_queue.popleft()
+            self.send_queue_keys.discard((client_addr, cid))
+            sent_bytes = self._send(
+                client_addr,
+                MSG_CHUNK_DATA,
+                payload=self.chunks[cid],
+                chunk_id=cid,
+            )
+            self.chunks_served += 1
+            self.bytes_served += sent_bytes
+            if self.bytes_per_sec > 0:
+                self.next_send_allowed = max(now, self.next_send_allowed) + (
+                    sent_bytes / self.bytes_per_sec
+                )
 
     def _broadcast_peer_list(self) -> None:
         payload = encode_peer_list(self.peers)
@@ -173,6 +199,8 @@ class CASPUDPServer:
                         )
                         break
 
+                self._drain_send_queue()
+
                 try:
                     raw_packet, client_addr = self.sock.recvfrom(2048)
                 except (socket.timeout, BlockingIOError, ConnectionResetError):
@@ -219,21 +247,19 @@ class CASPUDPServer:
                     if cid not in self.chunks:
                         continue
 
-                    now = time.monotonic()
-                    if self.bytes_per_sec > 0 and now < self.next_send_allowed:
+                    key = (client_addr, cid)
+                    if key in self.send_queue_keys:
+                        self.throttled_requests += 1
+                        continue
+                    if len(self.send_queue) >= self.max_queue_size:
                         self.throttled_requests += 1
                         continue
 
-                    sent_bytes = self._send(
-                        client_addr,
-                        MSG_CHUNK_DATA,
-                        payload=self.chunks[cid],
-                        chunk_id=cid,
-                    )
-                    self.chunks_served += 1
-                    self.bytes_served += sent_bytes
-                    if self.bytes_per_sec > 0:
-                        self.next_send_allowed = now + (sent_bytes / self.bytes_per_sec)
+                    if self.bytes_per_sec > 0 and time.monotonic() < self.next_send_allowed:
+                        self.throttled_requests += 1
+                    self.send_queue.append(key)
+                    self.send_queue_keys.add(key)
+                    self._drain_send_queue()
 
                 elif mtype == MSG_MAP_COMPLETE:
                     if pkt["payload"] == self.expected_map_hash:
