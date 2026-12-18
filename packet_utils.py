@@ -31,6 +31,7 @@ import time
 from typing import Iterable
 
 MAGIC = b"CN"
+PROTOCOL_ID = int.from_bytes(MAGIC, "big")  # 0x434E (17230)
 VERSION = 1
 TTL_MS = 500
 MAX_DATAGRAM_SIZE = 1200  # HEADER + PAYLOAD <= 1200 bytes
@@ -67,7 +68,8 @@ DEFAULT_SERVER_ADDRESS = ("127.0.0.1", 50000)
 TOTAL_CHUNKS = 256
 BITMAP_SIZE = TOTAL_CHUNKS // 8  # 32 bytes (256 bits)
 CHUNK_DIGEST_SIZE = 16  # 16-byte SHA-256 prefix per chunk
-DEFAULT_CHUNK_DATA_SIZE = 128  # 16 + 128 = 144 B payload (+ 14 B hdr = 158 B)
+# 64x64 1-byte map grid = 4096 B / 256 chunks = 16 B raw + 16 B hash = 32 B payload (+ 14 B hdr = 46 B)
+DEFAULT_CHUNK_DATA_SIZE = 16
 NO_CHUNK = 0xFFFF
 
 

@@ -158,6 +158,7 @@ class CASPUDPServer:
             "verified_peers": sorted(self.verified_peers),
             "chunks_served": self.chunks_served,
             "bytes_served": self.bytes_served,
+            "achieved_kbps": round((self.bytes_served * 8.0 / 1000.0) / max(0.001, elapsed_sec), 2),
             "throttled_requests": self.throttled_requests,
             "rejected_packets": self.rejected_packets,
             "simulated_drops": self.simulated_drops,
@@ -308,6 +309,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--log-dir", default="logs")
     parser.add_argument("--stats-out", default=None)
     parser.add_argument("--max-runtime", type=float, default=0.0)
+    parser.add_argument("--seed", type=int, default=2026)
     return parser.parse_args()
 
 
@@ -323,6 +325,7 @@ def main() -> None:
         drop_rate=args.drop_rate,
         log_dir=args.log_dir,
         stats_out=args.stats_out,
+        seed=args.seed,
     )
     server.run(max_runtime_sec=args.max_runtime)
 
