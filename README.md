@@ -11,7 +11,6 @@ A complete, cross-platform, real-UDP implementation of **P2P-CASP (Peer-to-Peer 
 | `custom_udp_client.py` | Real UDP peer (`127.0.0.1:50001..50004`): `JOIN`, EWMA RTT + loss-aware peer selection, 32-byte bitmap gossip, `W=4` pull window, `500 ms` TTL failover, dead-peer bitmap pruning, duplicate suppression |
 | `run_swarm.py` | Automated cross-platform 5-run experiment harness (deterministic seeds `2126..2526`) outputting `logs/raw_runs.csv` & `logs/summary_stats.csv` |
 | `run_experiments.sh` | Linux / WSL2 `tc qdisc netem` + `tcpdump` `.pcap` automation script |
-| `capture_pcaps.py` | Windows `tshark` loopback capture harness generating 2 `.pcap` files per scenario |
 | `plot_results.py` | Reproducible Matplotlib script regenerating all 4 figures in `plots/` from CSV data |
 | `tests/test_packet_utils.py` | Unit tests & live 2-peer real-UDP loopback integration test (`6/6 OK`) |
 | `pcaps/` | 8 real loopback Wireshark captures (`2 runs x 4 scenarios`) |
@@ -42,10 +41,10 @@ python run_swarm.py --scenario all --repeats 5
 python plot_results.py
 ```
 
-### 3. Capture 8 Real `.pcap` Traces (Windows Loopback via `tshark`)
-```bash
-python capture_pcaps.py
-```
+### 3. Capture `.pcap` Traces Manually in Wireshark
+1. Open **Wireshark** and start capturing on the **Adapter for loopback traffic capture** (`lo` on Linux).
+2. Run a scenario in your terminal (e.g., `python run_swarm.py --scenario baseline`).
+3. Stop capture, apply display filter `udp.port >= 50000`, and save as `.pcap` under `pcaps/`.
 
 ### 4. Linux / WSL2 `tc qdisc netem` Commands & Script
 Automated runner (applies `tc netem`, runs swarm, records `.pcap`, cleans up `tc` on exit):

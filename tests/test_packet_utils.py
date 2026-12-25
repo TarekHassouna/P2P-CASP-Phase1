@@ -1,6 +1,4 @@
-"""Unit & Real-UDP loopback integration tests for enhanced P2P-CASP."""
-
-from __future__ import annotations
+"""Unit & Real-UDP loopback integration tests for P2P-CASP."""
 
 import sys
 import tempfile
@@ -10,59 +8,30 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from custom_udp_client import CASPUDPPeer
-from custom_udp_server import CASPUDPServer
-from packet_utils import (
-    BITMAP_SIZE,
-    HEADER,
-    HEADER_SIZE,
-    MAGIC,
-    MAX_PAYLOAD_SIZE,
-    MSG_CHUNK_DATA,
-    MSG_JOIN,
-    TTL_MS,
-    VERSION,
-    bitmap_to_chunks,
-    chunks_to_bitmap,
-    decode_packet,
-    decode_peer_list,
-    decode_timestamp,
-    encode_packet,
-    encode_peer_list,
-    encode_timestamp,
-    generate_chunks,
-    verify_chunk,
-)
+from custom_udp_client import run_client
+from custom_udp_server import run_server
+from packet_utils import *
 
 
 class TestPacketUtils(unittest.TestCase):
-    def test_header_is_14_bytes_with_cn_magic(self) -> None:
+    def test_header_is_14_bytes_with_cn_magic(self):
         self.assertEqual(HEADER_SIZE, 14)
         raw = encode_packet(MSG_JOIN, seq_num=1, peer_id=50)
         self.assertEqual(raw[:2], MAGIC)
         self.assertEqual(len(raw), 14)
 
-    def test_encode_decode_roundtrip(self) -> None:
+    def test_encode_decode_roundtrip(self):
         payload = b"Hello P2P-CASP"
-        raw = encode_packet(
-            MSG_CHUNK_DATA,
-            seq_num=7,
-            peer_id=2,
-            payload=payload,
-            chunk_id=42,
-            ttl_ms=TTL_MS,
-        )
-        pkt = decode_packet(raw)
-        self.assertEqual(pkt["magic"], MAGIC)
-        self.assertEqual(pkt["version"], VERSION)
-        self.assertEqual(pkt["msg_type"], MSG_CHUNK_DATA)
-        self.assertEqual(pkt["seq_num"], 7)
-        self.assertEqual(pkt["peer_id"], 2)
-        self.assertEqual(pkt["chunk_id"], 42)
-        self.assertEqual(pkt["ttl_ms"], TTL_MS)
-        self.assertEqual(pkt["payload"], payload)
+        raw = encode_packet(MSG_CHUNK_DATA, seq_num=7, peer_id=2, payload=payload, chunk_id=42, ttl_ms=TTL_MS)
+        msg_type, seq_num, peer_id, chunk_id, ttl_ms, decoded_payload = decode_packet(raw)
+        self.assertEqual(msg_type, MSG_CHUNK_DATA)
+        self.assertEqual(seq_num, 7)
+        self.assertEqual(peer_id, 2)
+        self.assertEqual(chunk_id, 42)
+        self.assertEqual(ttl_ms, TTL_MS)
+        self.assertEqual(decoded_payload, payload)
 
-    def test_validation_errors(self) -> None:
+    def test_validation_errors(self):
         with self.assertRaises(ValueError):
             encode_packet(MSG_CHUNK_DATA, 1, 1, b"x" * (MAX_PAYLOAD_SIZE + 1))
         with self.assertRaises(ValueError):
@@ -77,7 +46,7 @@ class TestPacketUtils(unittest.TestCase):
         with self.assertRaises(ValueError):
             decode_packet(truncated)
 
-    def test_bitmap_and_peer_list_roundtrip(self) -> None:
+    def test_bitmap_and_peer_list_roundtrip(self):
         owned = {0, 3, 8, 127, 255}
         bmap = chunks_to_bitmap(owned)
         self.assertEqual(len(bmap), BITMAP_SIZE)
@@ -89,7 +58,7 @@ class TestPacketUtils(unittest.TestCase):
         ts = 12345.678
         self.assertAlmostEqual(decode_timestamp(encode_timestamp(ts)), ts)
 
-    def test_chunk_sha256_verification(self) -> None:
+    def test_chunk_sha256_verification(self):
         chunks = generate_chunks(num_chunks=4, chunk_data_size=64)
         self.assertTrue(verify_chunk(chunks[0], expected_data_size=64))
         corrupted = bytearray(chunks[0])
@@ -98,44 +67,54 @@ class TestPacketUtils(unittest.TestCase):
 
 
 class TestRealUDPLoopback(unittest.TestCase):
-    def test_two_peers_complete_over_real_udp(self) -> None:
+    def test_two_peers_complete_over_real_udp(self):
         with tempfile.TemporaryDirectory() as tmpdir:
-            server = CASPUDPServer(
-                host="127.0.0.1",
-                port=0,  # OS-assigned ephemeral port
-                num_chunks=16,
-                chunk_data_size=64,
-                rate_kbps=50.0,
-                expected_clients=2,
-                log_dir=tmpdir,
-            )
-            srv_port = server.sock.getsockname()[1]
+            ready = threading.Event()
+            bound = {}
+            srv_result = {}
 
-            srv_result: dict = {}
+            def on_bound(addr):
+                bound["port"] = addr[1]
+                ready.set()
 
-            def run_srv() -> None:
-                srv_result.update(server.run(max_runtime_sec=15.0))
-
-            srv_thread = threading.Thread(target=run_srv, daemon=True)
-            srv_thread.start()
-
-            peer_results: list[dict] = []
-
-            def run_peer(pid: int) -> None:
-                peer = CASPUDPPeer(
-                    peer_id=pid,
-                    bind_port=0,
-                    server_port=srv_port,
-                    num_chunks=16,
-                    chunk_data_size=64,
-                    peer_count_hint=2,
-                    linger_sec=0.5,
-                    log_dir=tmpdir,
+            def start_srv():
+                srv_result.update(
+                    run_server(
+                        host="127.0.0.1",
+                        port=0,
+                        num_chunks=16,
+                        chunk_data_size=64,
+                        rate_kbps=50.0,
+                        expected_clients=2,
+                        log_dir=tmpdir,
+                        max_runtime_sec=15.0,
+                        on_bound=on_bound,
+                    )
                 )
-                peer_results.append(peer.run(max_runtime_sec=15.0))
 
-            t1 = threading.Thread(target=run_peer, args=(1,), daemon=True)
-            t2 = threading.Thread(target=run_peer, args=(2,), daemon=True)
+            srv_thread = threading.Thread(target=start_srv, daemon=True)
+            srv_thread.start()
+            self.assertTrue(ready.wait(timeout=5.0))
+
+            peer_results = []
+
+            def start_peer(pid):
+                peer_results.append(
+                    run_client(
+                        peer_id=pid,
+                        bind_port=0,
+                        server_port=bound["port"],
+                        num_chunks=16,
+                        chunk_data_size=64,
+                        peer_count_hint=2,
+                        linger_sec=0.5,
+                        log_dir=tmpdir,
+                        max_runtime_sec=15.0,
+                    )
+                )
+
+            t1 = threading.Thread(target=start_peer, args=(1,), daemon=True)
+            t2 = threading.Thread(target=start_peer, args=(2,), daemon=True)
             t1.start()
             t2.start()
             t1.join(timeout=16.0)

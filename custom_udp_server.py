@@ -1,18 +1,4 @@
-"""P2P-CASP Enhanced Real-UDP Server (custom_udp_server.py).
-
-Runs over standard UDP sockets (AF_INET, SOCK_DGRAM) on 127.0.0.1:50000 by
-default so all protocol traffic can be captured directly in Wireshark with:
-    udp.port == 50000
-
-Server responsibilities:
-  1. Tracker        - Registers peers via MSG_JOIN and broadcasts MSG_PEER_LIST
-  2. Initial Seeder - Serves content-addressed chunks under a 50 kbps throttle
-  3. State Authority- Verifies full SHA-256 map hash on MSG_MAP_COMPLETE and
-                      sends an explicit ACK (chunk_id=1)
-"""
-
-from __future__ import annotations
-
+from packet_utils import *
 import argparse
 import json
 import os
@@ -21,301 +7,196 @@ import socket
 import time
 from collections import deque
 
-from packet_utils import (
-    DEFAULT_CHUNK_DATA_SIZE,
-    DEFAULT_SERVER_ADDRESS,
-    MSG_CHUNK_DATA,
-    MSG_CHUNK_REQ,
-    MSG_JOIN,
-    MSG_MAP_COMPLETE,
-    MSG_PEER_LIST,
-    NO_CHUNK,
-    SERVER_ID,
-    TOTAL_CHUNKS,
-    PacketLogger,
-    compute_map_hash,
-    decode_packet,
-    encode_packet,
-    encode_peer_list,
-    generate_chunks,
-)
+SERVER_ID = 0
+SERVER_ADDRESS = ("127.0.0.1", 50000)
 
 
-class CASPUDPServer:
-    def __init__(
-        self,
-        host: str = DEFAULT_SERVER_ADDRESS[0],
-        port: int = DEFAULT_SERVER_ADDRESS[1],
-        num_chunks: int = TOTAL_CHUNKS,
-        chunk_data_size: int = DEFAULT_CHUNK_DATA_SIZE,
-        rate_kbps: float = 50.0,
-        expected_clients: int = 0,
-        drop_rate: float = 0.0,
-        log_dir: str = "logs",
-        stats_out: str | None = None,
-        seed: int = 2026,
-    ) -> None:
-        self.address = (host, port)
-        self.num_chunks = num_chunks
-        self.chunk_data_size = chunk_data_size
-        self.rate_kbps = rate_kbps
-        self.expected_clients = expected_clients
-        self.drop_rate = drop_rate
-        self.stats_out = stats_out
-        self.rng = random.Random(seed)
+def run_server(
+    host="127.0.0.1",
+    port=50000,
+    num_chunks=TOTAL_CHUNKS,
+    chunk_data_size=DEFAULT_CHUNK_DATA_SIZE,
+    rate_kbps=50.0,
+    expected_clients=0,
+    drop_rate=0.0,
+    log_dir="logs",
+    stats_out=None,
+    max_runtime_sec=0.0,
+    seed=2026,
+    on_bound=None,
+):
+    # Create and bind UDP socket (same pattern as TA video)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind((host, port))
+    bound_address = sock.getsockname()
+    sock.settimeout(0.01)
+    if on_bound is not None:
+        on_bound(bound_address)
 
-        self.chunks = generate_chunks(
-            num_chunks=num_chunks, chunk_data_size=chunk_data_size, seed=seed
-        )
-        self.expected_map_hash = compute_map_hash(self.chunks, num_chunks)
+    # Generate deterministic 64x64 map chunks and expected full SHA-256 hash
+    chunks = generate_chunks(num_chunks, chunk_data_size, seed)
+    expected_map_hash = compute_map_hash(chunks, num_chunks)
+    rng = random.Random(seed)
+    logger = PacketLogger("server_log", log_dir=log_dir)
 
-        self.peers: dict[int, tuple[str, int]] = {}  # peer_id -> (ip, port)
-        self.verified_peers: set[int] = set()
-        self.seq = 0
+    peers = {}          # peer_id -> (ip, port)
+    verified_peers = set()
+    seq = 0
 
-        # Outbound pacing throttle (e.g., 50 kbps = 6250 bytes/sec)
-        self.bytes_per_sec = (rate_kbps * 1000.0) / 8.0 if rate_kbps > 0 else 0.0
-        self.next_send_allowed = 0.0
-        self.send_queue: deque[tuple[tuple[str, int], int]] = deque()
-        self.send_queue_keys: set[tuple[tuple[str, int], int]] = set()
-        self.max_queue_size = 64
+    # 50 kbps outbound pacing queue
+    bytes_per_sec = (rate_kbps * 1000.0) / 8.0 if rate_kbps > 0 else 0.0
+    next_send_allowed = 0.0
+    send_queue = deque()
+    queued_keys = set()
 
-        # Metrics
-        self.chunks_served = 0
-        self.bytes_served = 0
-        self.throttled_requests = 0
-        self.rejected_packets = 0
-        self.simulated_drops = 0
+    # Metrics
+    chunks_served = 0
+    bytes_served = 0
+    throttled_requests = 0
+    rejected_packets = 0
+    simulated_drops = 0
 
-        self.logger = PacketLogger("server_log", log_dir=log_dir)
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.sock.bind(self.address)
-        self.address = self.sock.getsockname()
-        self.sock.settimeout(0.01)
-
-    def _next_seq(self) -> int:
-        self.seq = (self.seq + 1) % 65536
-        return self.seq
-
-    def _send(
-        self,
-        addr: tuple[str, int],
-        msg_type: int,
-        payload: bytes = b"",
-        chunk_id: int = NO_CHUNK,
-    ) -> int:
-        seq_num = self._next_seq()
-        raw = encode_packet(
-            msg_type=msg_type,
-            seq_num=seq_num,
-            peer_id=SERVER_ID,
-            payload=payload,
-            chunk_id=chunk_id,
-        )
-        self.sock.sendto(raw, addr)
-        self.logger.log(
-            "SEND", msg_type, seq_num, SERVER_ID, chunk_id, len(payload), addr
-        )
+    def send_packet(addr, msg_type, payload=b"", chunk_id=NO_CHUNK):
+        nonlocal seq
+        seq = (seq + 1) % 65536
+        raw = encode_packet(msg_type, seq, SERVER_ID, payload, chunk_id=chunk_id)
+        sock.sendto(raw, addr)
+        logger.log("SEND", msg_type, seq, SERVER_ID, chunk_id, len(payload), addr)
         return len(raw)
 
-    def _drain_send_queue(self) -> None:
-        """Pace queued CHUNK_DATA responses strictly at <= rate_kbps."""
-        while self.send_queue:
+    def drain_send_queue():
+        nonlocal next_send_allowed, chunks_served, bytes_served
+        while send_queue:
             now = time.monotonic()
-            if self.bytes_per_sec > 0 and now < self.next_send_allowed:
+            if bytes_per_sec > 0 and now < next_send_allowed:
                 break
-            client_addr, cid = self.send_queue.popleft()
-            self.send_queue_keys.discard((client_addr, cid))
-            sent_bytes = self._send(
-                client_addr,
-                MSG_CHUNK_DATA,
-                payload=self.chunks[cid],
-                chunk_id=cid,
-            )
-            self.chunks_served += 1
-            self.bytes_served += sent_bytes
-            if self.bytes_per_sec > 0:
-                self.next_send_allowed = max(now, self.next_send_allowed) + (
-                    sent_bytes / self.bytes_per_sec
-                )
+            addr, cid = send_queue.popleft()
+            queued_keys.discard((addr, cid))
+            sent_len = send_packet(addr, MSG_CHUNK_DATA, chunks[cid], chunk_id=cid)
+            chunks_served += 1
+            bytes_served += sent_len
+            if bytes_per_sec > 0:
+                next_send_allowed = max(now, next_send_allowed) + (sent_len / bytes_per_sec)
 
-    def _broadcast_peer_list(self) -> None:
-        payload = encode_peer_list(self.peers)
-        for pid, addr in sorted(self.peers.items()):
-            self._send(addr, MSG_PEER_LIST, payload=payload)
+    start_time = time.monotonic()
+    all_verified_at = None
+    print(f"Server listening on {bound_address} | chunks={num_chunks} | rate_limit={rate_kbps} kbps")
 
-    def _save_stats(self, elapsed_sec: float) -> None:
-        if not self.stats_out:
-            return
-        os.makedirs(os.path.dirname(self.stats_out) or ".", exist_ok=True)
-        stats = {
-            "server_address": f"{self.address[0]}:{self.address[1]}",
-            "num_chunks": self.num_chunks,
-            "chunk_data_size": self.chunk_data_size,
-            "rate_kbps": self.rate_kbps,
-            "registered_peers": sorted(self.peers.keys()),
-            "verified_peers": sorted(self.verified_peers),
-            "chunks_served": self.chunks_served,
-            "bytes_served": self.bytes_served,
-            "achieved_kbps": round((self.bytes_served * 8.0 / 1000.0) / max(0.001, elapsed_sec), 2),
-            "throttled_requests": self.throttled_requests,
-            "rejected_packets": self.rejected_packets,
-            "simulated_drops": self.simulated_drops,
-            "elapsed_sec": round(elapsed_sec, 3),
-        }
-        with open(self.stats_out, "w", encoding="utf-8") as fh:
-            json.dump(stats, fh, indent=2)
+    try:
+        while True:
+            now = time.monotonic()
+            if max_runtime_sec > 0 and (now - start_time) >= max_runtime_sec:
+                break
 
-    def run(self, max_runtime_sec: float = 0.0, done_linger_sec: float = 1.5) -> dict:
-        start_time = time.monotonic()
-        all_verified_at: float | None = None
-        print(
-            f"[SERVER] Listening on UDP {self.address[0]}:{self.address[1]} | "
-            f"chunks={self.num_chunks} ({self.chunk_data_size}B data + 16B hash) | "
-            f"rate_limit={self.rate_kbps} kbps | drop_rate={self.drop_rate:.0%}"
-        )
-
-        try:
-            while True:
-                now = time.monotonic()
-                if max_runtime_sec > 0 and (now - start_time) >= max_runtime_sec:
-                    print("[SERVER] Reached max runtime, shutting down.")
+            # Stop cleanly 1.5 s after all expected peers are verified
+            if expected_clients > 0 and len(verified_peers) >= expected_clients:
+                if all_verified_at is None:
+                    all_verified_at = now
+                    print(f"[SERVER] All {expected_clients} peers verified! Lingering 1.5s...")
+                elif (now - all_verified_at) >= 1.5:
                     break
 
-                if (
-                    self.expected_clients > 0
-                    and len(self.verified_peers) >= self.expected_clients
-                ):
-                    if all_verified_at is None:
-                        all_verified_at = now
-                        print(
-                            f"[SERVER] All {self.expected_clients} expected peers verified! "
-                            f"Lingering {done_linger_sec:.1f}s for final ACKs..."
-                        )
-                    elif (now - all_verified_at) >= done_linger_sec:
-                        print(
-                            f"[SERVER] Shutdown complete | "
-                            f"chunks_served={self.chunks_served}, bytes={self.bytes_served}B."
-                        )
-                        break
+            drain_send_queue()
 
-                self._drain_send_queue()
+            # Receive next UDP packet
+            try:
+                packet, client_address = sock.recvfrom(2048)
+            except (socket.timeout, BlockingIOError, ConnectionResetError):
+                continue
 
-                try:
-                    raw_packet, client_addr = self.sock.recvfrom(2048)
-                except (socket.timeout, BlockingIOError, ConnectionResetError):
+            if drop_rate > 0.0 and rng.random() < drop_rate:
+                simulated_drops += 1
+                continue
+
+            try:
+                msg_type, seq_num, peer_id, chunk_id, ttl_ms, payload = decode_packet(packet)
+            except ValueError as error:
+                rejected_packets += 1
+                print(f"Rejected packet: {error}")
+                continue
+
+            logger.log("RECV", msg_type, seq_num, peer_id, chunk_id, len(payload), client_address)
+
+            # 1. Tracker: peer joins swarm -> broadcast updated PEER_LIST
+            if msg_type == MSG_JOIN:
+                is_new = peers.get(peer_id) != client_address
+                peers[peer_id] = client_address
+                peer_list_payload = encode_peer_list(peers)
+                if is_new:
+                    print(f"[SERVER] Peer {peer_id} joined from {client_address}")
+                    for addr in peers.values():
+                        send_packet(addr, MSG_PEER_LIST, peer_list_payload)
+                else:
+                    send_packet(client_address, MSG_PEER_LIST, peer_list_payload)
+
+            # 2. Paced Seeder: queue CHUNK_REQ under 50 kbps throttle
+            elif msg_type == MSG_CHUNK_REQ:
+                key = (client_address, chunk_id)
+                if chunk_id not in chunks or key in queued_keys or len(send_queue) >= 64:
+                    throttled_requests += 1
                     continue
+                if bytes_per_sec > 0 and time.monotonic() < next_send_allowed:
+                    throttled_requests += 1
+                send_queue.append(key)
+                queued_keys.add(key)
+                drain_send_queue()
 
-                if self.drop_rate > 0.0 and self.rng.random() < self.drop_rate:
-                    self.simulated_drops += 1
-                    continue
+            # 3. State Authority: verify full 32-byte SHA-256 map hash & send ACK
+            elif msg_type == MSG_MAP_COMPLETE:
+                if payload == expected_map_hash:
+                    if peer_id not in verified_peers:
+                        verified_peers.add(peer_id)
+                        print(f"[SERVER] Peer {peer_id} MAP_COMPLETE VERIFIED")
+                    send_packet(client_address, MSG_MAP_COMPLETE, b"OK", chunk_id=1)
+                else:
+                    print(f"[SERVER] Peer {peer_id} hash mismatch!")
 
-                try:
-                    pkt = decode_packet(raw_packet)
-                except ValueError as err:
-                    self.rejected_packets += 1
-                    print(f"[SERVER] Rejected malformed packet from {client_addr}: {err}")
-                    continue
-
-                mtype = pkt["msg_type"]
-                pid = pkt["peer_id"]
-                self.logger.log(
-                    "RECV",
-                    mtype,
-                    pkt["seq_num"],
-                    pid,
-                    pkt["chunk_id"],
-                    pkt["payload_len"],
-                    client_addr,
-                )
-
-                if mtype == MSG_JOIN:
-                    is_new = self.peers.get(pid) != client_addr
-                    self.peers[pid] = client_addr
-                    if is_new:
-                        print(
-                            f"[SERVER] Peer {pid} joined from {client_addr} "
-                            f"(active peers: {sorted(self.peers.keys())})"
-                        )
-                        self._broadcast_peer_list()
-                    else:
-                        payload = encode_peer_list(self.peers)
-                        self._send(client_addr, MSG_PEER_LIST, payload=payload)
-
-                elif mtype == MSG_CHUNK_REQ:
-                    cid = pkt["chunk_id"]
-                    if cid not in self.chunks:
-                        continue
-
-                    key = (client_addr, cid)
-                    if key in self.send_queue_keys:
-                        self.throttled_requests += 1
-                        continue
-                    if len(self.send_queue) >= self.max_queue_size:
-                        self.throttled_requests += 1
-                        continue
-
-                    if self.bytes_per_sec > 0 and time.monotonic() < self.next_send_allowed:
-                        self.throttled_requests += 1
-                    self.send_queue.append(key)
-                    self.send_queue_keys.add(key)
-                    self._drain_send_queue()
-
-                elif mtype == MSG_MAP_COMPLETE:
-                    if pkt["payload"] == self.expected_map_hash:
-                        if pid not in self.verified_peers:
-                            self.verified_peers.add(pid)
-                            print(
-                                f"[SERVER] Peer {pid} MAP_COMPLETE VERIFIED "
-                                f"({len(self.verified_peers)}"
-                                f"{f'/{self.expected_clients}' if self.expected_clients else ''})"
-                            )
-                        # Send explicit verification ACK (chunk_id=1)
-                        self._send(client_addr, MSG_MAP_COMPLETE, payload=b"OK", chunk_id=1)
-                    else:
-                        print(f"[SERVER] Peer {pid} MAP_COMPLETE HASH MISMATCH!")
-
-        except KeyboardInterrupt:
-            print("\n[SERVER] Interrupted by user.")
-        finally:
-            elapsed = time.monotonic() - start_time
-            self._save_stats(elapsed)
-            self.logger.close()
-            self.sock.close()
-
-        return {
-            "verified_peers": sorted(self.verified_peers),
-            "chunks_served": self.chunks_served,
-            "bytes_served": self.bytes_served,
-            "throttled_requests": self.throttled_requests,
+    except KeyboardInterrupt:
+        print("\n[SERVER] Stopped by user.")
+    finally:
+        elapsed = time.monotonic() - start_time
+        stats = {
+            "server_address": f"{bound_address[0]}:{bound_address[1]}",
+            "num_chunks": num_chunks,
+            "chunk_data_size": chunk_data_size,
+            "rate_kbps": rate_kbps,
+            "registered_peers": sorted(peers.keys()),
+            "verified_peers": sorted(verified_peers),
+            "chunks_served": chunks_served,
+            "bytes_served": bytes_served,
+            "achieved_kbps": round((bytes_served * 8.0 / 1000.0) / max(0.001, elapsed), 2),
+            "throttled_requests": throttled_requests,
+            "rejected_packets": rejected_packets,
+            "simulated_drops": simulated_drops,
+            "elapsed_sec": round(elapsed, 3),
         }
+        if stats_out:
+            os.makedirs(os.path.dirname(stats_out) or ".", exist_ok=True)
+            with open(stats_out, "w", encoding="utf-8") as fh:
+                json.dump(stats, fh, indent=2)
+        logger.close()
+        sock.close()
+
+    return stats
 
 
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="P2P-CASP Real-UDP Server")
-    parser.add_argument("--host", default=DEFAULT_SERVER_ADDRESS[0])
-    parser.add_argument("--port", type=int, default=DEFAULT_SERVER_ADDRESS[1])
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="P2P-CASP UDP Server")
+    parser.add_argument("--host", default=SERVER_ADDRESS[0])
+    parser.add_argument("--port", type=int, default=SERVER_ADDRESS[1])
     parser.add_argument("--chunks", type=int, default=TOTAL_CHUNKS)
     parser.add_argument("--chunk-size", type=int, default=DEFAULT_CHUNK_DATA_SIZE)
     parser.add_argument("--rate-kbps", type=float, default=50.0)
-    parser.add_argument(
-        "--expected-clients",
-        type=int,
-        default=0,
-        help="Stop automatically after N peers verify (0 = run forever).",
-    )
+    parser.add_argument("--expected-clients", type=int, default=0)
     parser.add_argument("--drop-rate", type=float, default=0.0)
     parser.add_argument("--log-dir", default="logs")
     parser.add_argument("--stats-out", default=None)
     parser.add_argument("--max-runtime", type=float, default=0.0)
     parser.add_argument("--seed", type=int, default=2026)
-    return parser.parse_args()
+    args = parser.parse_args()
 
-
-def main() -> None:
-    args = parse_args()
-    server = CASPUDPServer(
+    run_server(
         host=args.host,
         port=args.port,
         num_chunks=args.chunks,
@@ -325,10 +206,6 @@ def main() -> None:
         drop_rate=args.drop_rate,
         log_dir=args.log_dir,
         stats_out=args.stats_out,
+        max_runtime_sec=args.max_runtime,
         seed=args.seed,
     )
-    server.run(max_runtime_sec=args.max_runtime)
-
-
-if __name__ == "__main__":
-    main()

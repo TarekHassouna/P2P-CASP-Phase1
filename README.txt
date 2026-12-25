@@ -25,7 +25,7 @@ DELIVERABLES INCLUDED:
   2. Technical Report (7 pages)        : P2P-CASP_Phase3_Technical_Report.pdf
   3. Presentation Slides (10 slides)   : P2P-CASP_Presentation.pptx
   4. Protocol Implementation (UDP)     : packet_utils.py, custom_udp_server.py, custom_udp_client.py
-  5. Reproducible Experiment Scripts   : run_swarm.py, run_experiments.sh, capture_pcaps.py, plot_results.py
+  5. Reproducible Experiment Scripts   : run_swarm.py, run_experiments.sh, plot_results.py
   6. Unit & Loopback Test Suite        : tests/test_packet_utils.py
   7. Raw & Aggregated CSV Measurements : logs/raw_runs.csv, logs/summary_stats.csv
   8. Real Wireshark Captures (8 pcaps) : pcaps/*.pcap (2 runs per test scenario)
@@ -37,8 +37,9 @@ HOW TO RUN LOCALLY:
   2. Full 5-run reproducible evaluation across all 4 scenarios:
        python run_swarm.py --scenario all --repeats 5
        python plot_results.py
-  3. Capture 8 real .pcap files on Windows loopback (requires Wireshark/tshark):
-       python capture_pcaps.py
+  3. Capture .pcap files manually in Wireshark:
+       Start Wireshark on Loopback -> run `python run_swarm.py --scenario baseline`
+       -> filter `udp.port >= 50000` -> File > Save As (.pcap)
   4. Linux / WSL2 tc netem + tcpdump automated runner:
        chmod +x run_experiments.sh
        sudo ./run_experiments.sh all 5
