@@ -1,5 +1,3 @@
-"""Unit & Real-UDP loopback integration tests for P2P-CASP."""
-
 import sys
 import tempfile
 import threading
@@ -11,7 +9,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from custom_udp_client import run_client
 from custom_udp_server import run_server
 from packet_utils import *
-
 
 class TestPacketUtils(unittest.TestCase):
     def test_header_is_14_bytes_with_cn_magic(self):
@@ -64,7 +61,6 @@ class TestPacketUtils(unittest.TestCase):
         corrupted = bytearray(chunks[0])
         corrupted[-1] ^= 0xFF
         self.assertFalse(verify_chunk(bytes(corrupted), expected_data_size=64))
-
 
 class TestRealUDPLoopback(unittest.TestCase):
     def test_two_peers_complete_over_real_udp(self):
@@ -127,7 +123,6 @@ class TestRealUDPLoopback(unittest.TestCase):
                 self.assertTrue(res["completed"])
                 self.assertTrue(res["verified"])
                 self.assertEqual(res["chunks_received"], 16)
-
 
 if __name__ == "__main__":
     unittest.main()

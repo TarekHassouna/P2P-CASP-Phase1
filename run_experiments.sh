@@ -1,11 +1,4 @@
 #!/usr/bin/env bash
-# CSE361 Phase 2 Reproducible Linux/WSL2 Experiment Runner (run_experiments.sh)
-# Uses tc qdisc netem + optional tcpdump (.pcap) capture on loopback (lo).
-#
-# Usage:
-#   chmod +x run_experiments.sh
-#   sudo ./run_experiments.sh all 5
-#   sudo ./run_experiments.sh baseline 2
 
 set -euo pipefail
 

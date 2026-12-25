@@ -10,7 +10,6 @@ from collections import deque
 SERVER_ID = 0
 SERVER_ADDRESS = ("127.0.0.1", 50000)
 
-
 def run_server(
     host="127.0.0.1",
     port=50000,
@@ -25,7 +24,6 @@ def run_server(
     seed=2026,
     on_bound=None,
 ):
-    # Create and bind UDP socket (same pattern as TA video)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.bind((host, port))
@@ -34,23 +32,20 @@ def run_server(
     if on_bound is not None:
         on_bound(bound_address)
 
-    # Generate deterministic 64x64 map chunks and expected full SHA-256 hash
     chunks = generate_chunks(num_chunks, chunk_data_size, seed)
     expected_map_hash = compute_map_hash(chunks, num_chunks)
     rng = random.Random(seed)
     logger = PacketLogger("server_log", log_dir=log_dir)
 
-    peers = {}          # peer_id -> (ip, port)
+    peers = {}
     verified_peers = set()
     seq = 0
 
-    # 50 kbps outbound pacing queue
     bytes_per_sec = (rate_kbps * 1000.0) / 8.0 if rate_kbps > 0 else 0.0
     next_send_allowed = 0.0
     send_queue = deque()
     queued_keys = set()
 
-    # Metrics
     chunks_served = 0
     bytes_served = 0
     throttled_requests = 0
@@ -89,7 +84,6 @@ def run_server(
             if max_runtime_sec > 0 and (now - start_time) >= max_runtime_sec:
                 break
 
-            # Stop cleanly 1.5 s after all expected peers are verified
             if expected_clients > 0 and len(verified_peers) >= expected_clients:
                 if all_verified_at is None:
                     all_verified_at = now
@@ -99,7 +93,6 @@ def run_server(
 
             drain_send_queue()
 
-            # Receive next UDP packet
             try:
                 packet, client_address = sock.recvfrom(2048)
             except (socket.timeout, BlockingIOError, ConnectionResetError):
@@ -118,7 +111,6 @@ def run_server(
 
             logger.log("RECV", msg_type, seq_num, peer_id, chunk_id, len(payload), client_address)
 
-            # 1. Tracker: peer joins swarm -> broadcast updated PEER_LIST
             if msg_type == MSG_JOIN:
                 is_new = peers.get(peer_id) != client_address
                 peers[peer_id] = client_address
@@ -130,7 +122,6 @@ def run_server(
                 else:
                     send_packet(client_address, MSG_PEER_LIST, peer_list_payload)
 
-            # 2. Paced Seeder: queue CHUNK_REQ under 50 kbps throttle
             elif msg_type == MSG_CHUNK_REQ:
                 key = (client_address, chunk_id)
                 if chunk_id not in chunks or key in queued_keys or len(send_queue) >= 64:
@@ -142,7 +133,6 @@ def run_server(
                 queued_keys.add(key)
                 drain_send_queue()
 
-            # 3. State Authority: verify full 32-byte SHA-256 map hash & send ACK
             elif msg_type == MSG_MAP_COMPLETE:
                 if payload == expected_map_hash:
                     if peer_id not in verified_peers:
@@ -179,7 +169,6 @@ def run_server(
         sock.close()
 
     return stats
-
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="P2P-CASP UDP Server")

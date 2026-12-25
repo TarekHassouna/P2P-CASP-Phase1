@@ -11,7 +11,6 @@ CLIENT_ID = 1
 SERVER_ADDRESS = ("127.0.0.1", 50000)
 SIGNALING_TYPES = {MSG_JOIN, MSG_PEER_LIST, MSG_HEARTBEAT, MSG_CHUNK_BITMAP}
 
-
 def run_client(
     peer_id=CLIENT_ID,
     bind_host="127.0.0.1",
@@ -42,7 +41,6 @@ def run_client(
     bitmap_stride = max(1, min(8, num_chunks // 8))
     rng = random.Random(seed + peer_id)
 
-    # Create and bind UDP socket (same pattern as TA video)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.bind((bind_host, bind_port))
@@ -50,19 +48,18 @@ def run_client(
     sock.settimeout(0.01)
     logger = PacketLogger(f"peer_{peer_id}_log", log_dir=log_dir)
 
-    # Peer & swarm state
     seq = 0
     joined = False
-    known_peers = {}               # peer_id -> (ip, port)
-    peer_bitmaps = {}              # peer_id -> set of chunk IDs
-    peer_rtt_ms = {}               # peer_id -> EWMA RTT in ms
-    peer_consec_timeouts = {}      # peer_id -> consecutive timeouts
-    peer_reqs_total = {}           # peer_id -> total requests sent
-    peer_timeouts_total = {}       # peer_id -> total timeouts
+    known_peers = {}
+    peer_bitmaps = {}
+    peer_rtt_ms = {}
+    peer_consec_timeouts = {}
+    peer_reqs_total = {}
+    peer_timeouts_total = {}
 
-    chunks = {}                    # chunk_id -> 16B hash + chunk data
-    inflight = {}                  # chunk_id -> (target_pid, target_addr, sent_time)
-    delayed_sends = []             # min-heap for optional extra delay/jitter tests
+    chunks = {}
+    inflight = {}
+    delayed_sends = []
     delay_counter = 0
 
     completed = False
@@ -72,7 +69,6 @@ def run_client(
     completed_at = None
     map_hash = None
 
-    # Timers & metrics
     last_join = 0.0
     last_heartbeat = 0.0
     last_gossip = 0.0
@@ -128,7 +124,6 @@ def run_client(
         if not candidates:
             return SERVER_ID, server_addr
 
-        # Lowest composite score: EWMA RTT + 250 * loss_ratio
         def score(pid):
             rtt = peer_rtt_ms.get(pid, 50.0)
             reqs = peer_reqs_total.get(pid, 0)
@@ -146,7 +141,6 @@ def run_client(
         if target_pid != SERVER_ID:
             peer_reqs_total[target_pid] = peer_reqs_total.get(target_pid, 0) + 1
 
-    # Start by sending MSG_JOIN to the server
     start_time = time.monotonic()
     print(f"[PEER {peer_id}] Listening on {local_addr} -> Server {server_addr}")
     send_packet(server_addr, MSG_JOIN)
@@ -157,7 +151,6 @@ def run_client(
             now = time.monotonic()
             elapsed = now - start_time
 
-            # Optional peer-churn hard kill (Scenario 4)
             if (churn_at_chunks > 0 and len(chunks) >= churn_at_chunks) or (
                 churn_after_sec > 0 and elapsed >= churn_after_sec
             ):
@@ -167,13 +160,11 @@ def run_client(
             if max_runtime_sec > 0 and elapsed >= max_runtime_sec:
                 break
 
-            # Flush any packets waiting on simulated asymmetric delay
             while delayed_sends and delayed_sends[0][0] <= now:
                 _, _, raw, addr, mtype, snum, cid, plen = heapq.heappop(delayed_sends)
                 sock.sendto(raw, addr)
                 logger.log("SEND", mtype, snum, peer_id, cid, plen, addr)
 
-            # 1. RECEIVE & HANDLE INCOMING PACKETS
             while True:
                 try:
                     packet, src_addr = sock.recvfrom(2048)
@@ -209,9 +200,9 @@ def run_client(
                         broadcast_bitmap(recv_now)
 
                 elif msg_type == MSG_HEARTBEAT:
-                    if chunk_id == 0:  # Ping -> echo Pong (chunk_id=1)
+                    if chunk_id == 0:
                         send_packet(src_addr, MSG_HEARTBEAT, payload, chunk_id=1, apply_delay=True)
-                    elif chunk_id == 1:  # Pong -> update EWMA RTT
+                    elif chunk_id == 1:
                         rtt_ms = max(0.0, (recv_now - decode_timestamp(payload)) * 1000.0)
                         prev = peer_rtt_ms.get(src_pid)
                         peer_rtt_ms[src_pid] = rtt_ms if prev is None else (0.7 * prev + 0.3 * rtt_ms)
@@ -247,7 +238,6 @@ def run_client(
             sock.settimeout(0.01)
             now = time.monotonic()
 
-            # 2. PERIODIC JOIN RETRY, HEARTBEATS & BITMAP GOSSIP
             if not joined and (now - last_join >= ttl_sec):
                 send_packet(server_addr, MSG_JOIN)
                 last_join = now
@@ -257,7 +247,6 @@ def run_client(
                 if not completed and chunks and (now - last_gossip >= 0.2):
                     broadcast_bitmap(now)
 
-            # 3. 500 ms TTL TIMEOUT FAILOVER & STALE-BITMAP PRUNING
             for cid, (old_pid, _, sent_at) in list(inflight.items()):
                 if cid in chunks:
                     inflight.pop(cid, None)
@@ -267,17 +256,15 @@ def run_client(
                         peer_timeouts_total[old_pid] = peer_timeouts_total.get(old_pid, 0) + 1
                         peer_consec_timeouts[old_pid] = peer_consec_timeouts.get(old_pid, 0) + 1
                         if peer_consec_timeouts[old_pid] >= 2:
-                            peer_bitmaps.pop(old_pid, None)  # Prune dead peer
+                            peer_bitmaps.pop(old_pid, None)
                     new_pid, new_addr = select_best_peer(cid, exclude_peer=old_pid)
                     request_chunk(cid, new_pid, new_addr, now)
 
-            # 4. REQUEST MISSING CHUNKS (PARALLEL WINDOW W=4, DISJOINT OFFSET)
             if not completed:
                 missing = [c for c in range(num_chunks) if c not in chunks and c not in inflight]
                 offset = ((peer_id - 1) * max(1, num_chunks // max(1, peer_count_hint))) % num_chunks
                 missing.sort(key=lambda c: (c - offset) % num_chunks)
 
-                # Prefer chunks available on peers before pulling from server
                 peer_avail = [c for c in missing if select_best_peer(c)[0] != SERVER_ID]
                 srv_only = [c for c in missing if select_best_peer(c)[0] == SERVER_ID]
                 for cid in peer_avail + srv_only:
@@ -286,7 +273,6 @@ def run_client(
                     target_pid, target_addr = select_best_peer(cid)
                     request_chunk(cid, target_pid, target_addr, now)
 
-                # 5. ALL CHUNKS ASSEMBLED -> SEND MAP_COMPLETE WITH 32-BYTE SHA-256
                 if len(chunks) == num_chunks:
                     completed = True
                     completed_at = now
@@ -347,7 +333,6 @@ def run_client(
         sock.close()
 
     return stats
-
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="P2P-CASP UDP Peer Client")

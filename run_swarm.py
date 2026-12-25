@@ -1,5 +1,3 @@
-"""Run the 4 CSE361 P2P-CASP UDP test scenarios and save CSV stats."""
-
 import argparse
 import csv
 import json
@@ -29,7 +27,6 @@ RAW_FIELDS = [
     "server_chunks_served", "server_achieved_kbps",
 ]
 
-
 def run_udp_trial(name, run_idx, num_peers=4, num_chunks=TOTAL_CHUNKS, chunk_size=DEFAULT_CHUNK_DATA_SIZE,
                   rate_kbps=50.0, base_port=50000, max_runtime=30.0, base_seed=2026):
     cfg = SCENARIOS[name]
@@ -41,7 +38,6 @@ def run_udp_trial(name, run_idx, num_peers=4, num_chunks=TOTAL_CHUNKS, chunk_siz
     expected = num_peers - 1 if churn_peer is not None else num_peers
     srv_stats_path = log_dir / "server_stats.json"
 
-    # Launch 1 UDP server + N UDP peers as real OS processes
     server_cmd = [
         sys.executable, str(ROOT / "custom_udp_server.py"),
         "--host", "127.0.0.1", "--port", str(base_port),
@@ -113,10 +109,8 @@ def run_udp_trial(name, run_idx, num_peers=4, num_chunks=TOTAL_CHUNKS, chunk_siz
         "peers": peers,
     }
 
-
 def mmx(vals):
     return round(min(vals), 3), round(statistics.median(vals), 3), round(max(vals), 3)
-
 
 def summarize_scenario(name, trials):
     comp = mmx([t["max_completion_time_ms"] for t in trials])
@@ -148,7 +142,6 @@ def summarize_scenario(name, trials):
         "unimpaired_p2p_pct_min": unimp[0], "unimpaired_p2p_pct_median": unimp[1], "unimpaired_p2p_pct_max": unimp[2],
     }
 
-
 def write_csvs(all_trials, summaries):
     logs_dir = ROOT / "logs"
     logs_dir.mkdir(parents=True, exist_ok=True)
@@ -173,7 +166,6 @@ def write_csvs(all_trials, summaries):
         w.writerows(summaries)
 
     print(f"\nSaved CSVs to {logs_dir / 'raw_runs.csv'} and {logs_dir / 'summary_stats.csv'}")
-
 
 def main():
     parser = argparse.ArgumentParser(description="Run reproducible P2P-CASP UDP experiments.")
@@ -210,7 +202,6 @@ def main():
         print(f"  --> [{tag}] median={summary['completion_ms_median']} ms | P2P={summary['p2p_pct_median']}%")
 
     write_csvs(all_trials, summaries)
-
 
 if __name__ == "__main__":
     main()

@@ -1,5 +1,3 @@
-"""Generate the 4 P2P-CASP evaluation figures in plots/ from logs/*.csv."""
-
 from pathlib import Path
 import matplotlib
 matplotlib.use("Agg")
@@ -19,7 +17,6 @@ LABELS = {
     "asymmetric_delay": "Asymmetric Delay\n(100±20ms P1,P2)",
     "peer_churn": "Peer Churn\n(Kill P2 @ 50%)",
 }
-
 
 def plot_completion_time(summary):
     df = summary.set_index("scenario").loc[ORDER].reset_index()
@@ -42,7 +39,6 @@ def plot_completion_time(summary):
     fig.tight_layout()
     fig.savefig(PLOTS / "completion_time_comparison.png", dpi=300)
     plt.close(fig)
-
 
 def plot_p2p_and_bandwidth(summary):
     df = summary.set_index("scenario").loc[ORDER].reset_index()
@@ -76,7 +72,6 @@ def plot_p2p_and_bandwidth(summary):
     fig.tight_layout()
     fig.savefig(PLOTS / "p2p_ratio_and_bandwidth.png", dpi=300)
     plt.close(fig)
-
 
 def plot_asymmetric_delay(raw):
     asym = raw[raw["scenario"] == "asymmetric_delay"]
@@ -112,7 +107,6 @@ def plot_asymmetric_delay(raw):
     fig.savefig(PLOTS / "asymmetric_delay_routing.png", dpi=300)
     plt.close(fig)
 
-
 def plot_variance(raw):
     online = raw[(raw["churned"] == False) & (raw["completion_time_ms"].notna())]
     run_max = online.groupby(["scenario", "run_idx"])["completion_time_ms"].max().reset_index()
@@ -139,7 +133,6 @@ def plot_variance(raw):
     fig.savefig(PLOTS / "variance_across_runs.png", dpi=300)
     plt.close(fig)
 
-
 def main():
     plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 10, "axes.grid": True, "grid.linestyle": "--", "axes.axisbelow": True})
     PLOTS.mkdir(parents=True, exist_ok=True)
@@ -151,7 +144,6 @@ def main():
     plot_asymmetric_delay(raw)
     plot_variance(raw)
     print("Regenerated all 4 plots in plots/")
-
 
 if __name__ == "__main__":
     main()
