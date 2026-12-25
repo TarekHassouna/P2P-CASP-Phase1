@@ -15,7 +15,7 @@ INSTRUCTORS:
   - TA. Mostafa Ashraf
 
 GITHUB REPOSITORY:
-  https://github.com/TarekHassouna/P2P-CASP-Phase1/tree/enhanced-udp-p2p
+  https://github.com/TarekHassouna/P2P-CASP-Phase1
 
 DEMO VIDEO LINK (<= 10 minutes — set access to "Anyone with the link can view"):
   [PASTE YOUR UPLOADED GOOGLE DRIVE / YOUTUBE DEMO VIDEO LINK HERE BEFORE LMS UPLOAD]
