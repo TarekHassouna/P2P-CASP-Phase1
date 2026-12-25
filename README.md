@@ -1,85 +1,82 @@
-# P2P-CASP — Enhanced Real-UDP Implementation
+# P2P-CASP — Decentralized Cartographer (CSE361 Project 1)
 
-An enhanced **Peer-to-Peer Chunk-Assisted State Protocol (P2P-CASP)** built directly on the 3-file Custom UDP socket architecture (`packet_utils.py`, `custom_udp_server.py`, `custom_udp_client.py`) using Python standard libraries only (`socket`, `struct`, `hashlib`, `csv`, `time`).
+A complete, cross-platform, real-UDP implementation of **P2P-CASP (Peer-to-Peer Content-Addressable Chunk Streaming Protocol)** built using strictly Python standard libraries (`socket`, `struct`, `hashlib`, `csv`, `time`, `heapq`).
 
-## Enhancements Over the Basic UDP Demo
+## Repository Contents (Phases 1, 2 & 3 Complete)
 
-| Baseline Demo (10-Byte UDP) | Enhanced P2P-CASP (This Branch) |
+| File / Folder | Description |
 | --- | --- |
-| 10-byte header (`!2sBBHHH`) | **14-byte header** (`!2sBBHHHHH`) adding `CHUNK_ID` and `TTL_MS` (still `<= 16 B`) |
-| 2 message types (`DATA`, `ACK`) | **7 protocol messages** (`JOIN`, `PEER_LIST`, `HEARTBEAT`, `CHUNK_BITMAP`, `CHUNK_REQ`, `CHUNK_DATA`, `MAP_COMPLETE`) |
-| Single client -> server message | **Multi-peer P2P swarm** over real loopback UDP sockets (`127.0.0.1:50000..50004`) |
-| No data integrity check | **Per-chunk 16-byte SHA-256 verification** + full map SHA-256 `MAP_COMPLETE` verification |
-| Single 2 s timeout & exit | **500 ms TTL timeout failover**, duplicate suppression, EWMA RTT lowest-latency peer selection, and **50 kbps server rate throttling** |
-| Console prints only | **Packet-level CSV traces** (`logs/server_log.csv`, `logs/peer_<id>_log.csv`) + automated experiment runner (`run_swarm.py`) |
+| `packet_utils.py` | 14-byte `!2sBBHHHHH` binary header (`b"CN"` magic), 32-byte chunk bitmaps, binary `PEER_LIST` (`!H4sH`), SHA-256 chunk verification, CSV `PacketLogger` |
+| `custom_udp_server.py` | Real UDP bootstrap tracker, bounded **50 kbps** paced initial seeder, authoritative SHA-256 `MAP_COMPLETE` verifier (`127.0.0.1:50000`) |
+| `custom_udp_client.py` | Real UDP peer (`127.0.0.1:50001..50004`): `JOIN`, EWMA RTT + loss-aware peer selection, 32-byte bitmap gossip, `W=4` pull window, `500 ms` TTL failover, dead-peer bitmap pruning, duplicate suppression |
+| `run_swarm.py` | Automated cross-platform 5-run experiment harness (deterministic seeds `2126..2526`) outputting `logs/raw_runs.csv` & `logs/summary_stats.csv` |
+| `run_experiments.sh` | Linux / WSL2 `tc qdisc netem` + `tcpdump` `.pcap` automation script |
+| `capture_pcaps.py` | Windows `tshark` loopback capture harness generating 2 `.pcap` files per scenario |
+| `plot_results.py` | Reproducible Matplotlib script regenerating all 4 figures in `plots/` from CSV data |
+| `tests/test_packet_utils.py` | Unit tests & live 2-peer real-UDP loopback integration test (`6/6 OK`) |
+| `pcaps/` | 8 real loopback Wireshark captures (`2 runs x 4 scenarios`) |
+| `plots/` | 4 publication-grade 300-DPI PNG figures generated directly from `logs/*.csv` |
+| `logs/raw_runs.csv`, `logs/summary_stats.csv` | Full 20-run measurement data & min/median/max statistics |
+| `P2P-CASP_Phase2_MiniRFC.pdf` | 8-page Final Mini-RFC (Sections 1–9 + Appendix A) |
+| `P2P-CASP_Phase3_Technical_Report.pdf` | 7-page Phase 3 Technical Report (methodology, embedded plots, PCAP analysis, variance & limitations) |
+| `P2P-CASP_Presentation.pptx` | 10-slide Phase 3 Presentation Deck (with speaker notes) |
+| `README.txt` | Quick-start guide and demo video link placeholder for LMS submission |
 
-> Also fixes the draft framing pitfalls (`HEADER.unpack_from(packet)` instead of `unpack`, `packet[HEADER.size:]` slice instead of single-byte index, and decoding received responses).
+## Environment & Requirements
 
-## Binary Packet Format (14-Byte Header)
+- **Cross-platform:** Verified on Windows 11 and compatible unchanged on Linux / WSL2.
+- **Core protocol runtime:** Python 3.9+ (verified on Python 3.12.10), **standard library only** (zero external networking libraries).
+- **Plot regeneration only:** `matplotlib`, `pandas`, `numpy`.
+- **Packet capture:** Wireshark / `tshark` (Windows) or `tcpdump` + `iproute2` (`tc netem`) on Linux/WSL2.
 
-Every UDP datagram uses network byte order (`!2sBBHHHHH`) and respects `MAX_DATAGRAM_SIZE = 1200` bytes:
+## Quick Start
 
-| Offset | Field | Size | Format | Description |
-| --- | --- | --- | --- | --- |
-| `0..1` | `MAGIC` | 2 bytes | `2s` | `b"CN"` (`43 4e` in Wireshark) |
-| `2` | `VERSION` | 1 byte | `B` | Protocol version (`1`) |
-| `3` | `MSG_TYPE` | 1 byte | `B` | `1` JOIN, `2` PEER_LIST, `3` HEARTBEAT, `4` CHUNK_BITMAP, `5` CHUNK_REQ, `6` CHUNK_DATA, `7` MAP_COMPLETE |
-| `4..5` | `SEQ_NUM` | 2 bytes | `H` | Per-sender wrapping sequence number |
-| `6..7` | `PEER_ID` | 2 bytes | `H` | `0` for server, `1..N` for peers |
-| `8..9` | `PAYLOAD_LEN` | 2 bytes | `H` | Payload length in bytes (`<= 1186`) |
-| `10..11` | `CHUNK_ID` | 2 bytes | `H` | Chunk ID (`0..255`), reply flag (`0`/`1`), or `0xFFFF` |
-| `12..13` | `TTL_MS` | 2 bytes | `H` | Request timeout / TTL in milliseconds (`500`) |
-
-## Project Files
-
-- `packet_utils.py` — 14-byte header framing, 32-byte chunk bitmaps, binary `PEER_LIST` pack/unpack, SHA-256 chunk generator/verifier, and CSV `PacketLogger`.
-- `custom_udp_server.py` — Real UDP tracker, 50 kbps rate-limited initial seeder, and SHA-256 state verifier (`127.0.0.1:50000`).
-- `custom_udp_client.py` — Real UDP peer implementing `JOIN`, RTT heartbeats, bitmap gossip, lowest-RTT peer selection, 500 ms failover, and P2P chunk serving.
-- `run_swarm.py` — Launches 1 server + 4 peer UDP processes across `baseline`, `moderate_loss`, `asymmetric_delay`, and `peer_churn` scenarios and writes `logs/experiment_summary.csv`.
-- `tests/test_packet_utils.py` — Unit tests and real loopback UDP integration test.
-
-## How to Run
-
-### Option 1: Automated 4-Peer Swarm (Recommended)
-
-```bash
-# Baseline 4-peer swarm on 127.0.0.1:50000..50004
-python run_swarm.py --scenario baseline
-
-# Run all 4 scenarios (baseline, moderate_loss, asymmetric_delay, peer_churn)
-python run_swarm.py --scenario all
-```
-
-### Option 2: Separate Terminals (Great for Live TA Demo)
-
-Terminal 1 (Server):
-```bash
-python custom_udp_server.py --port 50000 --chunks 256 --rate-kbps 50
-```
-
-Terminals 2–5 (Peers 1..4):
-```bash
-python custom_udp_client.py --id 1 --port 50001 --server-port 50000
-python custom_udp_client.py --id 2 --port 50002 --server-port 50000
-python custom_udp_client.py --id 3 --port 50003 --server-port 50000
-python custom_udp_client.py --id 4 --port 50004 --server-port 50000
-```
-
-### Run Unit & Real-UDP Loopback Tests
-
+### 1. Run Unit & Real-UDP Loopback Tests
 ```bash
 python -m unittest discover -s tests -v
 ```
 
-## Inspecting Traffic in Wireshark
+### 2. Reproduce All 4 Scenarios × 5 Seeded Runs (20 Runs)
+```bash
+python run_swarm.py --scenario all --repeats 5
+python plot_results.py
+```
 
-1. Open **Wireshark** and start capturing on **Adapter for loopback traffic capture** (Windows) or **`lo`** (Linux/WSL2).
-2. Run `python run_swarm.py --scenario baseline` (or start server + peers manually).
-3. Stop the capture and apply one of these display filters:
-   - Server traffic only: `udp.port == 50000`
-   - Full server + 4-peer P2P swarm: `udp.port >= 50000 and udp.port <= 50004`
-4. Click any UDP packet and inspect **Data** in the packet bytes pane:
-   - Bytes `0..1`: `43 4e` (`CN` magic keyword)
-   - Byte `2`: `01` (Version 1)
-   - Byte `3`: `01`..`07` (Message Type: `01`=JOIN, `02`=PEER_LIST, `03`=HEARTBEAT, `04`=CHUNK_BITMAP, `05`=CHUNK_REQ, `06`=CHUNK_DATA, `07`=MAP_COMPLETE)
-   - Bytes `4..13`: `SEQ_NUM`, `PEER_ID`, `PAYLOAD_LEN`, `CHUNK_ID`, `TTL_MS` (`01 f4` = `500 ms`)
+### 3. Capture 8 Real `.pcap` Traces (Windows Loopback via `tshark`)
+```bash
+python capture_pcaps.py
+```
+
+### 4. Linux / WSL2 `tc qdisc netem` Commands & Script
+Automated runner (applies `tc netem`, runs swarm, records `.pcap`, cleans up `tc` on exit):
+```bash
+chmod +x run_experiments.sh
+sudo ./run_experiments.sh all 5
+```
+
+Manual `tc netem` commands (loopback interface `lo`):
+```bash
+# Moderate Loss (5% packet loss)
+sudo tc qdisc add dev lo root netem loss 5%
+
+# Asymmetric Delay (100ms +- 20ms jitter on Clients 1 & 2, ports 50001-50002)
+sudo tc qdisc add dev lo root handle 1: prio
+sudo tc qdisc add dev lo parent 1:3 handle 30: netem delay 100ms 20ms
+sudo tc filter add dev lo protocol ip parent 1:0 prio 3 u32 match ip sport 50001 0xffff flowid 1:3
+sudo tc filter add dev lo protocol ip parent 1:0 prio 3 u32 match ip sport 50002 0xffff flowid 1:3
+
+# Remove qdisc after each test
+sudo tc qdisc del dev lo root
+```
+
+## Phase 2 / 3 Verification Summary (5 Runs per Scenario)
+
+| Scenario | Completion Time (min / med / max) | P2P Ratio (med) | Dups % (med) | Acceptance Criterion | Status |
+| --- | --- | --- | --- | --- | --- |
+| **Baseline (LAN)** | `4516 / 4625 / 4843 ms` | `72.6%` | `0.0%` | `< 5 s` & Server `<= 50 kbps` (max `16.3 kbps`) | **PASS (5/5)** |
+| **Moderate Loss (5%)** | `5203 / 6578 / 7656 ms` | `63.2%` | `0.0%` | `0` corruption & Dups `<= 2%` | **PASS (5/5)** |
+| **Asymmetric Delay** | `7079 / 7313 / 9343 ms` | `64.0%` | `0.0%` | Unimpaired P3+P4 `> 75%` (`89.5 / 93.6 / 95.0%`) | **PASS (5/5)** |
+| **Peer Churn** | `4844 / 5281 / 5812 ms` | `62.0%` | `0.0%` | Detect timeout, prune bitmap, no deadlock | **PASS (5/5)** |
+
+## Inspecting `.pcap` Captures in Wireshark
+Open any file in `pcaps/` (e.g., `pcaps/moderate_loss_run1.pcap`) and apply `udp.port >= 50000` (or inspect Frames **#116**, **#384**, and **#387** in `moderate_loss_run1.pcap` to see a live `500 ms` TTL timeout failover from Peer 1 to Peer 2 and SHA-256 recovery).

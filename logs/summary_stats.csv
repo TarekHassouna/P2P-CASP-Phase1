@@ -1,0 +1,5 @@
+scenario,runs,passed,completion_ms_min,completion_ms_median,completion_ms_max,p2p_pct_min,p2p_pct_median,p2p_pct_max,dups_min,dups_median,dups_max,dup_pct_median,signaling_min,signaling_median,signaling_max,rtt_ms_min,rtt_ms_median,rtt_ms_max,server_kbps_median,server_kbps_max,unimpaired_p2p_pct_min,unimpaired_p2p_pct_median,unimpaired_p2p_pct_max
+baseline,5,True,4516.0,4625.0,4843.0,72.17,72.56,72.76,0,0,0,0.0,2.09,2.158,2.208,0.0,0.0,0.15,15.87,16.26,24.16,25.57,37.62
+moderate_loss,5,True,5203.0,6578.0,7656.0,62.11,63.19,73.24,0,0,0,0.0,1.965,2.259,2.409,0.0,0.02,0.09,16.0,17.6,38.04,50.83,68.44
+asymmetric_delay,5,True,7079.0,7313.0,9343.0,62.8,63.97,64.85,0,0,0,0.0,2.53,2.58,2.663,106.59,108.18,111.91,15.11,15.31,89.51,93.61,95.02
+peer_churn,5,True,4844.0,5281.0,5812.0,57.42,61.98,63.93,0,0,0,0.0,1.907,1.947,2.029,0.0,0.0,0.91,17.2,17.45,36.16,41.01,50.18

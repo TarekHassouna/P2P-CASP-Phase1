@@ -4,5 +4,8 @@ __pycache__/
 .venv/
 venv/
 .pytest_cache/
-logs/
 results/
+# Keep summary CSVs tracked while ignoring bulky per-run subdirectories
+logs/*/
+!logs/raw_runs.csv
+!logs/summary_stats.csv
